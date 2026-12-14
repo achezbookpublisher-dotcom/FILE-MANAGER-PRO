@@ -1,0 +1,104 @@
+name: Build APK
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Detect project framework
+        id: detect
+        run: |
+          if [ -f "pubspec.yaml" ]; then
+            echo "type=flutter" >> $GITHUB_OUTPUT
+          elif [ -f "package.json" ] && [ -d "android" ]; then
+            echo "type=node-android" >> $GITHUB_OUTPUT
+          elif [ -f "gradlew" ] || [ -f "build.gradle" ] || [ -f "build.gradle.kts" ]; then
+            echo "type=android" >> $GITHUB_OUTPUT
+          else
+            echo "type=unknown" >> $GITHUB_OUTPUT
+          fi
+
+      - name: Set up JDK 17
+        if: steps.detect.outputs.type != 'unknown'
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      # 1. Flutter
+      - name: Set up Flutter
+        if: steps.detect.outputs.type == 'flutter'
+        uses: subosito/flutter-action@v2
+        with:
+          channel: 'stable'
+
+      - name: Build Flutter APK
+        if: steps.detect.outputs.type == 'flutter'
+        run: |
+          flutter pub get
+          flutter build apk --debug
+
+      # 2. React Native / Capacitor / Ionic
+      - name: Set up Node.js
+        if: steps.detect.outputs.type == 'node-android'
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Build React Native / Capacitor APK
+        if: steps.detect.outputs.type == 'node-android'
+        run: |
+          npm install
+          if grep -q "@capacitor/core" package.json; then
+            npm run build --if-present
+            npx cap sync android
+          fi
+          cd android
+          if [ -f "./gradlew" ]; then
+            chmod +x gradlew
+            ./gradlew assembleDebug
+          else
+            gradle assembleDebug
+          fi
+
+      # 3. Native Android (Java / Kotlin)
+      - name: Build Native Android APK
+        if: steps.detect.outputs.type == 'android'
+        run: |
+          if [ -f "./gradlew" ]; then
+            chmod +x gradlew
+            ./gradlew assembleDebug
+          else
+            gradle assembleDebug
+          fi
+
+      # Fail clearly if project structure wasn't recognized
+      - name: Check project structure
+        if: steps.detect.outputs.type == 'unknown'
+        run: |
+          echo "Ошибка: не найдены файлы Android-проекта (build.gradle, pubspec.yaml или папка android/)."
+          exit 1
+
+      # Collect any generated APK into one folder
+      - name: Collect APK files
+        run: |
+          mkdir -p output_apk
+          find . -path ./output_apk -prune -o -name "*.apk" -exec cp {} output_apk/ \;
+          ls -lh output_apk/
+
+      # Upload APK as downloadable artifact
+      - name: Upload APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-debug-apk
+          path: output_apk/*.apk
+          if-no-files-found: error
+
